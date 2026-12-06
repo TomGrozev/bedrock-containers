@@ -20,6 +20,13 @@
       matchDepNames: ["TomGrozev/sprout-track"],
       automerge: true,
       platformAutomerge: true
+    },
+    {
+      description: "Auto-merge the r3 GitHub release bumps",
+      matchDatasources: ["github-releases"],
+      matchDepNames: ["hyperlogue/r3"],
+      automerge: true,
+      platformAutomerge: true
     }
   ],
   customManagers: [
