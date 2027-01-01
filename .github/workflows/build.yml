@@ -16,6 +16,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: write
   packages: write
   pull-requests: write
@@ -77,8 +78,8 @@ jobs:
           dockerfile: apps/${{ matrix.app }}/Dockerfile
 
       # Build single-arch locally (not pushed) so the image exists for scanning.
-      # Publishing happens ONLY in the `publish` job, which depends on this job
-      # passing — including the Grype gate. Nothing is published from here.
+      # Publishing happens ONLY in the `publish` job, for the apps whose scan job
+      # passed, including the Grype gate. Nothing is published from here.
       # Build is driven by the app's docker-bake.hcl so VERSION (the single
       # source of truth in that file) and the Dockerfile stay in lockstep.
       - name: Build (local, for scan, via bake)
@@ -178,15 +179,33 @@ jobs:
               body
             });
 
+  # `needs.scan.result` covers the whole matrix, so depending on it directly lets
+  # one failing app block every other app. Ask the API for each app's own result.
+  passed:
+    needs: scan
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    outputs:
+      apps: ${{ steps.list.outputs.apps }}
+    steps:
+      - id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apps=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "success" and (.name | startswith("scan "))) | .name | ltrimstr("scan ")]')
+          echo "apps=$apps" >> "$GITHUB_OUTPUT"
+
   publish:
     name: publish ${{ matrix.app }}
-    needs: [discover, scan]
-    if: ${{ github.event_name != 'pull_request' && needs.discover.outputs.apps != '[]' && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]')) }}
+    needs: passed
+    # Without `!cancelled()`, a failed scan further up the chain skips this job.
+    if: ${{ !cancelled() && needs.passed.result == 'success' && needs.passed.outputs.apps != '[]' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJson(needs.discover.outputs.apps) }}
+        app: ${{ fromJson(needs.passed.outputs.apps) }}
     steps:
       - uses: actions/checkout@v7
 

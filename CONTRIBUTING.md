@@ -128,14 +128,16 @@ Each app lives under `apps/<name>/`:
 
 ## CI
 
-`.github/workflows/build.yml` on push to `main` (and on pull requests, without pushing):
+`.github/workflows/build.yml` on push to `master`, every Monday for all apps, and on
+pull requests (without pushing):
 
 1. Discovers every `apps/*/` directory.
 2. Builds multi-arch (`linux/amd64`, `linux/arm64`) with Buildx.
   3. Runs Hadolint and Grype (fail on HIGH/CRITICAL). Grype uses each app's
      `.grype.yaml` as an ignore list for intentionally-accepted vulns and
      auto-regenerates `SECURITY.md`; the gate still fails on any NEW
-     high/critical finding. A pull-request comment summarizes the scan.
+     high/critical finding, on pull requests too. A pull-request comment
+     summarizes the scan. An app that fails does not block the other apps.
 4. Pushes to `ghcr.io/tomgrozev/bedrock-containers/<app>` (tagged `latest` + date)
    and makes the package public.
 
