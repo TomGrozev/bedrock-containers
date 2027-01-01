@@ -10,6 +10,9 @@ on:
     paths:
       - "apps/**"
       - ".github/workflows/build.yml"
+  # Apps whose own files do not change still need the patched base packages.
+  schedule:
+    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -37,8 +40,8 @@ jobs:
               - 'apps/**'
       - id: set
         run: |
-          # Rebuild every app when the build process itself changed, or on manual dispatch.
-          if [ "${{ steps.filter.outputs.infra }}" = "true" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          # Rebuild every app when the build process itself changed, on the weekly schedule, or on manual dispatch.
+          if [ "${{ steps.filter.outputs.infra }}" = "true" ] || [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             apps=$(ls -d apps/*/ 2>/dev/null | xargs -n1 basename | jq -R -s -c 'split("\n") | map(select(length > 0))')
           else
             # Build only the apps whose files actually changed.
@@ -103,8 +106,7 @@ jobs:
           config: ${{ steps.grypecfg.outputs.path }}
           image: ${{ steps.image.outputs.base }}:ci-${{ github.sha }}
           severity-cutoff: high
-          # Push to the default branch fails the build on high+ vulns; PRs report only.
-          fail-build: ${{ github.event_name != 'pull_request' }}
+          fail-build: true
           output-format: table
           output-file: grype-${{ matrix.app }}.txt
 
@@ -150,7 +152,12 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            const report = fs.readFileSync('grype-${{ matrix.app }}.txt', 'utf8');
+            // GitHub rejects comment bodies over 65536 characters.
+            const limit = 60000;
+            let report = fs.readFileSync('grype-${{ matrix.app }}.txt', 'utf8');
+            if (report.length > limit) {
+              report = `${report.slice(0, limit)}\n… truncated; the full report is in the grype-${{ matrix.app }} artifact.`;
+            }
             const body = [
               '### 🔍 Grype vulnerability scan — `${{ matrix.app }}`',
               '',
@@ -266,6 +273,9 @@ jobs:
             cwd://${{ steps.meta.outputs.bake-file }}
           targets: image-all
           push: true
+          # A cached package-install layer would publish old packages after the
+          # uncached scan build passed on patched ones.
+          no-cache: ${{ github.event_name != 'push' }}
           set: |
             *.cache-from=type=gha
             *.cache-to=type=gha,mode=max
