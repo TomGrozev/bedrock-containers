@@ -6,10 +6,12 @@ on:
     paths:
       - "apps/**"
       - ".github/workflows/build.yml"
+      - "scripts/grype-gate.py"
   pull_request:
     paths:
       - "apps/**"
       - ".github/workflows/build.yml"
+      - "scripts/grype-gate.py"
   # Apps whose own files do not change still need the patched base packages.
   schedule:
     - cron: "17 3 * * 1"
@@ -37,6 +39,7 @@ jobs:
           filters: |
             infra:
               - '.github/workflows/build.yml'
+              - 'scripts/grype-gate.py'
             apps:
               - 'apps/**'
       - id: set
@@ -93,27 +96,68 @@ jobs:
             *.platform=linux/amd64
             image-local.tags=${{ steps.image.outputs.base }}:ci-${{ github.sha }}
 
-      - name: Locate Grype config
-        id: grypecfg
-        run: |
-          f="apps/${{ matrix.app }}/.grype.yaml"
-          if [ -f "$f" ]; then echo "path=$f" >> "$GITHUB_OUTPUT"; else echo "path=" >> "$GITHUB_OUTPUT"; fi
-
-      - name: Grype scan
+      - name: Install Grype
         id: grype
-        uses: anchore/scan-action@v7
+        uses: anchore/scan-action/download-grype@v7
         with:
           grype-version: "v0.114.0"
-          config: ${{ steps.grypecfg.outputs.path }}
-          image: ${{ steps.image.outputs.base }}:ci-${{ github.sha }}
-          severity-cutoff: high
-          fail-build: true
-          output-format: table
-          output-file: grype-${{ matrix.app }}.txt
 
-      - name: Show Grype results in job log
-        if: always()
-        run: cat grype-${{ matrix.app }}.txt
+      # Only this step decides what Grype findings block; the rule is in
+      # scripts/grype-gate.py. Both images get the same Grype, database and
+      # ignore list, so their counts can be compared.
+      - name: Grype scan and gate
+        shell: bash
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+          APP: ${{ matrix.app }}
+          BASE: ${{ steps.image.outputs.base }}
+        run: |
+          config=()
+          if [ -f "apps/$APP/.grype.yaml" ]; then config=(-c "apps/$APP/.grype.yaml"); fi
+
+          "$GRYPE" "docker:$BASE:ci-$GITHUB_SHA" "${config[@]}" \
+            -o json=grype-new.json -o "table=grype-$APP.txt"
+          cat "grype-$APP.txt"
+
+          published=()
+          # A clean image passes on its own, so there is nothing to compare.
+          if ! GITHUB_STEP_SUMMARY='' python3 scripts/grype-gate.py grype-new.json >/dev/null; then
+            # Ask the registry whether :latest exists, so that a failed scan of
+            # it is never mistaken for "nothing published". No login: the
+            # packages are public, and pull requests from forks see the same.
+            repo="${BASE#ghcr.io/}"
+            status=$(curl -sS --retry 3 -o token.json -w '%{http_code}' \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull")
+            # GHCR answers DENIED, not "not found", for a package that does not
+            # exist. It says the same for a private one. Counting both as
+            # unpublished is safe: with nothing to compare, findings block.
+            if [ "$status" = 403 ] && jq -e '.errors[0].code == "DENIED"' token.json >/dev/null; then
+              echo "::notice::No public package $repo. Nothing to compare with."
+            elif [ "$status" = 200 ]; then
+              status=$(curl -sS --retry 3 -o manifest.json -w '%{http_code}' \
+                -H "Authorization: Bearer $(jq -er .token token.json)" \
+                -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+                "https://ghcr.io/v2/$repo/manifests/latest")
+              if [ "$status" = 200 ]; then
+                if ! GRYPE_DB_AUTO_UPDATE=false "$GRYPE" "registry:$BASE:latest" --platform linux/amd64 \
+                  "${config[@]}" -o json=grype-published.json; then
+                  echo "::error::$BASE:latest is published but Grype could not scan it."
+                  exit 1
+                fi
+                published=(grype-published.json)
+              elif [ "$status" = 404 ] && jq -e '.errors[0].code | IN("MANIFEST_UNKNOWN", "NAME_UNKNOWN")' manifest.json >/dev/null; then
+                echo "::notice::$BASE has no latest tag. Nothing to compare with."
+              else
+                echo "::error::Cannot tell whether $BASE:latest exists: the registry answered HTTP $status."
+                exit 1
+              fi
+            else
+              echo "::error::Cannot tell whether $BASE:latest exists: the token request answered HTTP $status."
+              exit 1
+            fi
+          fi
+
+          python3 scripts/grype-gate.py grype-new.json "${published[@]}" --verdict-file grype-verdict.txt
 
       - name: Sync SECURITY.md from .grype.yaml
         run: |
@@ -153,18 +197,23 @@ jobs:
         with:
           script: |
             const fs = require('fs');
+            // Either file is missing when the job failed before writing it.
+            const read = (path, fallback) => fs.existsSync(path) ? fs.readFileSync(path, 'utf8') : fallback;
+            const verdict = read('grype-verdict.txt', 'No verdict: the scan did not finish. See the job log.');
             // GitHub rejects comment bodies over 65536 characters.
             const limit = 60000;
-            let report = fs.readFileSync('grype-${{ matrix.app }}.txt', 'utf8');
+            let report = read('grype-${{ matrix.app }}.txt', 'No report.');
             if (report.length > limit) {
               report = `${report.slice(0, limit)}\n… truncated; the full report is in the grype-${{ matrix.app }} artifact.`;
             }
             const body = [
               '### 🔍 Grype vulnerability scan — `${{ matrix.app }}`',
               '',
-              '_Note: this scans the image built from this PR (linux/amd64), not the deployed `:latest`._',
+              verdict,
               '',
-              '<details><summary>Results (severity ≥ high)</summary>',
+              '_The new image is the one built from this PR (linux/amd64). The published image is the current `:latest`._',
+              '',
+              '<details><summary>Full results for the new image</summary>',
               '',
               '```',
               report,
@@ -292,9 +341,6 @@ jobs:
             cwd://${{ steps.meta.outputs.bake-file }}
           targets: image-all
           push: true
-          # A cached package-install layer would publish old packages after the
-          # uncached scan build passed on patched ones.
-          no-cache: ${{ github.event_name != 'push' }}
-          set: |
-            *.cache-from=type=gha
-            *.cache-to=type=gha,mode=max
+          # A cached package-install layer would publish older packages than the
+          # ones the gate checked.
+          no-cache: true
