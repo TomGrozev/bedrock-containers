@@ -37,10 +37,12 @@ class GateTest(unittest.TestCase):
         path.write_text(content)
         return path
 
-    def gate(self, new, published=None):
+    def gate(self, new, published=None, upstream=None):
         args = [self.report("new.json", new)]
         if published is not None:
             args.append(self.report("published.json", published))
+        if upstream is not None:
+            args += ["--upstream", self.report("upstream.json", upstream)]
         return subprocess.run(
             [sys.executable, GATE, *args],
             capture_output=True,
@@ -48,8 +50,8 @@ class GateTest(unittest.TestCase):
             env={**os.environ, "GITHUB_STEP_SUMMARY": str(self.summary)},
         )
 
-    def assert_exit(self, code, new, published=None):
-        result = self.gate(new, published)
+    def assert_exit(self, code, new, published=None, upstream=None):
+        result = self.gate(new, published, upstream)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result.stdout
 
@@ -65,14 +67,48 @@ class GateTest(unittest.TestCase):
     def test_fewer_but_more_criticals_blocks(self):
         self.assert_exit(1, [CRIT], [HIGH_A, HIGH_B])
 
-    def test_same_blocks(self):
-        self.assert_exit(1, [HIGH_A], [HIGH_A])
+    def test_same_as_published_publishes_with_warning(self):
+        out = self.assert_exit(0, [CRIT, HIGH_A], [CRIT, HIGH_A])
+        self.assertIn("::warning::", out)
+
+    def test_same_total_but_more_criticals_blocks(self):
+        self.assert_exit(1, [CRIT], [HIGH_A])
 
     def test_worse_blocks(self):
-        self.assert_exit(1, [HIGH_A, HIGH_B], [HIGH_A])
+        out = self.assert_exit(1, [HIGH_A, HIGH_B], [HIGH_A])
+        self.assertIn("worse than the published image", out)
 
-    def test_findings_with_nothing_published_block(self):
-        self.assert_exit(1, [HIGH_A])
+    def test_findings_with_nothing_published_or_upstream_block(self):
+        out = self.assert_exit(1, [HIGH_A])
+        self.assertIn("no published or upstream image to compare with", out)
+
+    def test_first_publish_better_than_upstream_publishes_naming_upstream(self):
+        out = self.assert_exit(0, [CRIT, HIGH_A], upstream=[CRIT, HIGH_A, HIGH_B])
+        self.assertIn("fewer high+critical findings than the upstream image", out)
+        self.assertIn("- upstream image: 1 critical, 2 high", out)
+        self.assertNotIn("published image", out)
+
+    def test_first_publish_fewer_than_upstream_but_more_criticals_blocks(self):
+        out = self.assert_exit(1, [CRIT], upstream=[HIGH_A, HIGH_B])
+        self.assertIn("not better than the upstream image", out)
+
+    def test_first_publish_equal_to_upstream_blocks(self):
+        out = self.assert_exit(1, [HIGH_A], upstream=[HIGH_A])
+        self.assertIn("not better than the upstream image", out)
+
+    def test_published_and_upstream_are_mutually_exclusive(self):
+        result = self.gate([HIGH_A], published=[HIGH_A], upstream=[HIGH_A])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_unreadable_upstream_report_is_an_error(self):
+        for content in ("", "not json", "{}", '{"matches": {}}', '{"matches": [{}]}'):
+            with self.subTest(content=content):
+                self.assert_exit(2, [HIGH_A], upstream=content)
+        result = subprocess.run(
+            [sys.executable, GATE, self.report("new.json", [HIGH_A]), "--upstream", self.dir / "absent.json"],
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 2)
 
     def test_duplicates_count_once(self):
         # Counted per match, the new image would look worse than the published one.
