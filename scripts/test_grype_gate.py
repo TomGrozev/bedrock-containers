@@ -67,11 +67,16 @@ class GateTest(unittest.TestCase):
     def test_fewer_but_more_criticals_blocks(self):
         self.assert_exit(1, [CRIT], [HIGH_A, HIGH_B])
 
-    def test_same_blocks(self):
-        self.assert_exit(1, [HIGH_A], [HIGH_A])
+    def test_same_as_published_publishes_with_warning(self):
+        out = self.assert_exit(0, [CRIT, HIGH_A], [CRIT, HIGH_A])
+        self.assertIn("::warning::", out)
+
+    def test_same_total_but_more_criticals_blocks(self):
+        self.assert_exit(1, [CRIT], [HIGH_A])
 
     def test_worse_blocks(self):
-        self.assert_exit(1, [HIGH_A, HIGH_B], [HIGH_A])
+        out = self.assert_exit(1, [HIGH_A, HIGH_B], [HIGH_A])
+        self.assertIn("worse than the published image", out)
 
     def test_findings_with_nothing_published_or_upstream_block(self):
         out = self.assert_exit(1, [HIGH_A])

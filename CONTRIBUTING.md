@@ -136,9 +136,9 @@ pull requests (without pushing):
      `.grype.yaml`, and `SECURITY.md` is generated from that file.
      `scripts/grype-gate.py` then counts HIGH and CRITICAL findings:
      - The new image has none: publish.
-     - It has fewer in total than the published `:latest`, and no more
-       CRITICAL: publish, with a warning that lists what is left.
-     - It is the same or worse: block.
+     - Neither its total nor its CRITICAL count is higher than that of the
+       published `:latest`: publish, with a warning that lists what is left.
+     - Either count is higher: block.
      - Nothing is published yet: compare with the upstream image instead, read
        from the app's `docker-bake.hcl` (`<depName>:<default>` of the
        `# renovate: datasource=docker depName=<repo>` annotation above `VERSION`,
