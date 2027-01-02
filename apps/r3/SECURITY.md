@@ -30,19 +30,17 @@ patched package build may be accepted temporarily (see below).
 > (the single source of truth); CI keeps this file in sync. Do not edit the list
 > below by hand.
 
-_Generated from `.grype.yaml` — 1 accepted vulnerability ID(s). Edit `.grype.yaml`, not this file._
+_Generated from `.grype.yaml` — 0 accepted vulnerability ID(s). Edit `.grype.yaml`, not this file._
 
 | Vulnerability ID | Reason |
 | --- | --- |
-| `CVE-2026-84243` | No patched Wolfi glibc build yet (2.44-r13 installed, 2026-11-05). Exploitable only when an attacker controls LANGUAGE and LC_MESSAGES and can place a crafted .mo file readably; this image sets no LANGUAGE/LANG/LC_ALL and runs non-root with a read-only rootfs. |
 
 
 ## How this is enforced
 - A curated, app-scoped `.grype.yaml` ignore list (see above) suppresses
-  specific vulnerability IDs during scanning, each with a `reason`. This keeps
-  the build green for the accepted set while still **failing the build on any
-  NEW `high`/`critical` finding** (e.g. in the Wolfi base or a newly
-  introduced dependency).
+  specific vulnerability IDs during scanning, each with a `reason`. CI then
+  counts the remaining `high`/`critical` findings and applies the publish rule
+  in [CONTRIBUTING.md](../../CONTRIBUTING.md#ci) to publish or block the image.
 - Grype prints suppressed findings (with the reason) in the CI scan log, and a
   pull-request comment summarizes the scan.
 
