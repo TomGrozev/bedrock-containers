@@ -6,22 +6,19 @@ application onto Chainguard's Wolfi base. It is scanned on every push with
 [Grype](https://github.com/anchore/grype) (severity cutoff `high`).
 
 ## TL;DR
-The accepted findings live in the **upstream application** (its npm dependencies
-and a bundled Go binary, copied verbatim from the upstream image's `/app`), not
-in the Wolfi base image. They are deliberately NOT patched in this repo because
-fixing them requires modifying the upstream application (rebuilding
-`node_modules` / bumping the upstream release), which risks breaking the app and
-is outside the scope of a hardening re-layer.
+The Dockerfile upgrades vulnerable npm packages with `patch-deps.js`, then rebuilds
+the app, because the app's `.next` output holds its own copies of them. The accepted
+findings that remain are in the application (two npm packages and a bundled Go
+binary), not in the Wolfi base image.
 
 ## Why we accept them
-- The npm findings are inherited from the upstream application layer. This
-  repo only re-layers and hardens the *runtime* (rootless, read-only rootfs,
-  dropped capabilities); it does not rebuild the app.
-- Every npm finding has an upstream fix available, but applying it here would
-  mean forking/rebuilding the app — out of scope and potentially destabilizing.
+- `deepmerge-ts` merges only this app's own Prisma config, and the fix is a new
+  major version.
+- `mysql2` is not used: the app runs on SQLite or PostgreSQL.
+- The Go findings need a new build of the Go binary from its own project.
 - The application runs as a non-root user (UID 65532) under a read-only root
   filesystem with all capabilities dropped, which substantially reduces the
-  exploitability of these server-side npm issues.
+  exploitability of these issues.
 
 ## Accepted findings (High)
 > This section is **auto-generated** from [`.grype.yaml`](./.grype.yaml) by
@@ -40,6 +37,6 @@ is outside the scope of a hardening re-layer.
   pull-request comment summarizes the scan.
 
 ## Re-evaluating
-When the upstream `sprouttrack/sprout-track` ships a release with patched
-dependencies (or when we choose to rebuild `node_modules` in the Dockerfile),
-these entries should be removed from `.grype.yaml` and the image re-scanned.
+When upstream ships newer dependencies, raise the versions in `patch-deps.js`, or
+remove the packages that no longer need a patch. Remove fixed entries from
+`.grype.yaml` and scan the image again.
