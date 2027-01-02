@@ -4,6 +4,7 @@ variable "APP" {
   default = "<app>"
 }
 
+# Renovate bumps VERSION from this image, and CI compares a first publish against it.
 # renovate: datasource=docker depName=<UPSTREAM_IMAGE_REPO>
 variable "VERSION" {
   default = "<UPSTREAM_VERSION>"

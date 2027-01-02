@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Decide whether a new image may be published, from Grype JSON reports.
 
-Usage: grype-gate.py NEW.json [PUBLISHED.json] [--verdict-file FILE]
+Usage: grype-gate.py NEW.json [PUBLISHED.json | --upstream UPSTREAM.json] [--verdict-file FILE]
 
 Only high and critical findings count. Publish when the new image has none, or
 when it has fewer in total than the published image and no more criticals.
-Leave out PUBLISHED.json when there is nothing published to compare with.
+For a first publish, --upstream compares with the upstream image the app builds
+on instead of the published one. Leave both out when there is nothing to compare
+with; findings then block.
 
 Exit 0: publish. Exit 1: block. Exit 2: a report could not be read.
 """
@@ -48,36 +50,41 @@ def counts(found):
     return f"{criticals(found)} critical, {len(found) - criticals(found)} high"
 
 
-def decide(new, published):
+def decide(new, other, name):
     if not new:
         return True, "the new image has no high or critical findings."
-    if published is None:
-        return False, "the new image has findings and there is no published image to compare with."
-    if len(new) < len(published) and criticals(new) <= criticals(published):
-        return True, "fewer high+critical findings than the published image, and no more criticals."
-    return False, "the new image is not better than the published one."
+    if other is None:
+        return False, "the new image has findings and there is no published or upstream image to compare with."
+    if len(new) < len(other) and criticals(new) <= criticals(other):
+        return True, f"fewer high+critical findings than the {name}, and no more criticals."
+    return False, f"the new image is not better than the {name}."
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("new")
     parser.add_argument("published", nargs="?")
+    parser.add_argument("--upstream")
     parser.add_argument("--verdict-file")
     args = parser.parse_args()
+    if args.published is not None and args.upstream is not None:
+        parser.error("give PUBLISHED.json or --upstream, not both")
 
+    other_path = args.upstream if args.upstream is not None else args.published
+    name = "upstream image" if args.upstream is not None else "published image"
     reports = []
-    for path in (args.new, args.published):
+    for path in (args.new, other_path):
         try:
             reports.append(None if path is None else findings(path))
         except (OSError, ValueError, KeyError, TypeError) as error:
             print(f"::error::Cannot read Grype report {path}: {error!r}")
             return 2
-    new, published = reports
+    new, other = reports
 
-    publish, reason = decide(new, published)
+    publish, reason = decide(new, other, name)
     lines = [f"{'PUBLISH' if publish else 'BLOCK'}: {reason}", f"- new image: {counts(new)}"]
-    if published is not None:
-        lines.append(f"- published image: {counts(published)}")
+    if other is not None:
+        lines.append(f"- {name}: {counts(other)}")
     verdict = "\n".join(lines) + "\n"
 
     print(verdict, end="")

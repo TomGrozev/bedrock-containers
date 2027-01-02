@@ -139,7 +139,12 @@ pull requests (without pushing):
      - It has fewer in total than the published `:latest`, and no more
        CRITICAL: publish, with a warning that lists what is left.
      - It is the same or worse: block.
-     - It has findings and nothing is published yet: block.
+     - Nothing is published yet: compare with the upstream image instead, read
+       from the app's `docker-bake.hcl` (`<depName>:<default>` of the
+       `# renovate: datasource=docker depName=<repo>` annotation above `VERSION`,
+       the same pair its Dockerfile re-layers). Fewer in total and no more
+       CRITICAL: publish. An app without that annotation has no upstream image
+       and still blocks.
 
      Pull requests use the same rule. A pull-request comment shows the verdict
      and the scan. An app that fails does not block the other apps.
