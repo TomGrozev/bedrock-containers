@@ -9,6 +9,43 @@
 ARG VERSION
 FROM sprouttrack/sprout-track:${VERSION} AS upstream
 
+# The same image for the build machine's own architecture, so that `next build`
+# never runs under emulation and gets native build tools (SWC, Tailwind) for it.
+FROM --platform=$BUILDPLATFORM sprouttrack/sprout-track:${VERSION} AS source
+
+# Upstream's .next holds its own copies of most npm packages (axios, nodemailer,
+# exceljs, ...), so upgrading node_modules alone would leave the running code
+# vulnerable. Rebuild it from the source in the image, as upstream's Dockerfile
+# does: same ENV, same generate steps, same .env file. Only .next leaves this stage.
+FROM --platform=$BUILDPLATFORM cgr.dev/chainguard/wolfi-base:latest AS next-build
+RUN apk add --no-cache nodejs-22 npm
+COPY --from=source /app /app
+COPY patch-deps.js /usr/local/lib/patch-deps.js
+WORKDIR /app
+ENV DATABASE_PROVIDER=sqlite \
+    DATABASE_URL=file:/db/baby-tracker.db \
+    LOG_DATABASE_URL=file:/db/baby-tracker-logs.db \
+    ENABLE_NOTIFICATIONS=true \
+    NEXT_TELEMETRY_DISABLED=1
+RUN node /usr/local/lib/patch-deps.js \
+ && rm -rf .next \
+ && npm run prisma:generate \
+ && npm run prisma:generate:log \
+ && npm run build \
+ && node /usr/local/lib/patch-deps.js --check-bundle \
+ && rm -rf .next/cache
+
+# The runtime tree for the target architecture: upstream's node_modules, upgraded
+# and without test and lint tooling. Done in its own stage so the replaced files
+# are not left in a lower layer of the final image.
+FROM cgr.dev/chainguard/wolfi-base:latest AS deps
+RUN apk add --no-cache nodejs-22 npm
+COPY --from=upstream /app /app
+COPY patch-deps.js /usr/local/lib/patch-deps.js
+WORKDIR /app
+RUN node /usr/local/lib/patch-deps.js --prune \
+ && rm -rf .next
+
 FROM cgr.dev/chainguard/wolfi-base:latest AS final
 
 # Runtime defaults mirror the upstream image so a standalone run works (SQLite).
@@ -44,9 +81,11 @@ RUN apk add --no-cache \
     tini \
     tzdata
 
-# Bring the application (includes node_modules w/ Prisma engines + better-sqlite3).
-# --chown so every file is owned by the runtime user — no root required at runtime.
-COPY --chown=65532:65532 --from=upstream /app /app
+# Bring the application: source and node_modules (w/ Prisma engines +
+# better-sqlite3) from `deps`, the rebuilt Next output from `next-build`.
+# --chown so every file is owned by the runtime user: no root required at runtime.
+COPY --chown=65532:65532 --from=deps /app /app
+COPY --chown=65532:65532 --from=next-build /app/.next /app/.next
 WORKDIR /app
 
 # Bake the correct (glibc) Prisma engine binaries. The upstream Alpine image ships
