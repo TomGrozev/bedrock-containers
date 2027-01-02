@@ -45,14 +45,13 @@ Every image MUST:
    - Never write outside the declared writable paths.
 6. **tini as PID 1** — use `tini --` for signal forwarding / zombie reaping:
    `ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]`.
-  7. **Scanned** — CI runs Grype and fails on HIGH/CRITICAL. If a HIGH/CRITICAL
-     finding is inherited from the upstream app and not patchable here (a
-     won't-fix), accept it by adding its ID to `apps/<app>/.grype.yaml` (the
-     single source of truth) with a `reason`. `apps/<app>/SECURITY.md` is
-     **auto-generated** from that file by `scripts/gen-security-md.py` — never
-     edit it by hand. CI keeps the two in sync and fails a PR whose
-     `SECURITY.md` is out of date; the build still fails on any NEW high/critical
-     finding.
+  7. **Scanned**: CI runs Grype and can block images with HIGH/CRITICAL
+     findings (the rule is under [CI](#ci)). If a finding is inherited from the
+     upstream app and not patchable here (a won't-fix), accept it by adding its
+     ID to `apps/<app>/.grype.yaml` (the single source of truth) with a
+     `reason`. `apps/<app>/SECURITY.md` is **auto-generated** from that file by
+     `scripts/gen-security-md.py`. Never edit it by hand. CI keeps the two in
+     sync and fails a PR whose `SECURITY.md` is out of date.
 
 ## File layout
 
@@ -133,11 +132,17 @@ pull requests (without pushing):
 
 1. Discovers every `apps/*/` directory.
 2. Builds multi-arch (`linux/amd64`, `linux/arm64`) with Buildx.
-  3. Runs Hadolint and Grype (fail on HIGH/CRITICAL). Grype uses each app's
-     `.grype.yaml` as an ignore list for intentionally-accepted vulns and
-     auto-regenerates `SECURITY.md`; the gate still fails on any NEW
-     high/critical finding, on pull requests too. A pull-request comment
-     summarizes the scan. An app that fails does not block the other apps.
+  3. Runs Hadolint and Grype. Grype ignores the vulns listed in the app's
+     `.grype.yaml`, and `SECURITY.md` is generated from that file.
+     `scripts/grype-gate.py` then counts HIGH and CRITICAL findings:
+     - The new image has none: publish.
+     - It has fewer in total than the published `:latest`, and no more
+       CRITICAL: publish, with a warning that lists what is left.
+     - It is the same or worse: block.
+     - It has findings and nothing is published yet: block.
+
+     Pull requests use the same rule. A pull-request comment shows the verdict
+     and the scan. An app that fails does not block the other apps.
 4. Pushes to `ghcr.io/tomgrozev/bedrock-containers/<app>` (tagged `latest` + date)
    and makes the package public.
 
